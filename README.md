@@ -2,9 +2,11 @@
 
 **Live:** [patentbarquest.com](https://patentbarquest.com) · Created by Abel Adem
 
+[![Engine tests](https://github.com/Abeladem24/patent-bar-quest-case-study/actions/workflows/engine-tests.yml/badge.svg)](https://github.com/Abeladem24/patent-bar-quest-case-study/actions/workflows/engine-tests.yml) · **Run the scheduling engine yourself:** [`engine/`](engine/) (no dependencies, `npm test`)
+
 Patent Bar Quest is a free, adaptive study platform for the USPTO registration exam (the "patent bar"). Each user gets a day-by-day study plan built from their background, exam date and real weekly availability. The plan re-ranks topics after every practice session, so time goes to what the user is weakest at, forgetting fastest, or most likely to see on the exam.
 
-This repository describes how the platform is designed. The application source is kept private.
+This repository describes how the platform is designed and includes the full, runnable study-plan engine. The rest of the application source is kept private.
 
 | Welcome and setup guide | Sample study schedule | Practice with confidence ratings |
 |---|---|---|
@@ -92,7 +94,7 @@ retention = mastery × e^( −days_since_practice / (4 + 26 × mastery) )
 
 **5. Honest readiness.** The plan reports measurable signals (recent accuracy, topics covered, hours logged) and never shows a made-up "chance of passing."
 
-The engine ships with automated tests covering, among other things: weekly hour caps across 50 generated profiles, unavailable dates, unrealistic exam dates, missed-work recovery, ranking of weak and stale topics, and recency weighting.
+The engine ([source and tests](engine/)) ships with automated tests covering, among other things: weekly hour caps across 50 generated profiles, unavailable dates, unrealistic exam dates, missed-work recovery, ranking of weak and stale topics, and recency weighting.
 
 ## Question quality pipeline
 
@@ -278,7 +280,7 @@ export async function GET(req) {
 | API routes | 19 |
 | Database tables with row-level security | 12 |
 | Exam topics modeled | 19 |
-| Scheduler unit tests | 11 (including a 50-profile property test) |
+| Scheduler unit tests | 12 (including a 50-profile property test), run in CI on Node 18, 20 and 22 |
 | Question review rubric | 6 weighted criteria, 100 points, 95 to publish |
 
 ## Data model
