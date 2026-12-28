@@ -6,6 +6,10 @@ Patent Bar Quest is a free, adaptive study platform for the USPTO registration e
 
 This repository describes how the platform is designed. The application source is kept private.
 
+| Welcome and setup guide | Sample study schedule | Practice with confidence ratings |
+|---|---|---|
+| ![Welcome page](docs/screenshots/welcome.jpg) | ![Schedule](docs/screenshots/schedule.jpg) | ![Practice question](docs/screenshots/practice.jpg) |
+
 ---
 
 ## The problem
@@ -110,6 +114,172 @@ flowchart TD
 - **Rule-change watch.** The pipeline checks the USPTO's MPEP and exam pages for revisions and flags any affected question for recheck.
 - **Transparent labels.** Every question shows how it was reviewed: *Unverified*, *AI-reviewed* or *Human-verified*. Every edit is logged in a public correction history.
 - **Coverage target.** About 80 published questions per topic, roughly 1,500 total, then maintenance mode.
+
+## Under the hood: selected code
+
+Short excerpts from the production codebase, lightly trimmed.
+
+### 1. Recency-weighted mastery and a forgetting curve
+
+Every answer is weighted by age with a 21-day half-life, blended with a background prior, then decayed by time since last practice. Stronger topics decay more slowly.
+
+```js
+// lib/engine.mjs
+for (const a of attempts) {
+  const s = acc[topicOf(a)];
+  const age = Math.max(0, (t0 - toDay(new Date(a.created_at))) / DAY);
+  const w = Math.pow(0.5, age / HALF_LIFE_DAYS);          // 21-day half-life
+  s.wn += w; s.wc += a.correct ? w : 0;
+  if (!a.correct) s.miss[a.question_id] = (s.miss[a.question_id] || 0) + 1;
+  if (a.confidence) { s.conf.push(a.confidence / 3); s.confRight += a.correct ? 1 : 0; }
+}
+// ...per topic:
+const mastery   = (s.wc + PRIOR_WEIGHT * prior) / (s.wn + PRIOR_WEIGHT);
+const stab      = 4 + 26 * mastery;                          // days until retention falls to 1/e
+const retention = mastery * Math.exp(-(lastDays ?? 14) / stab);
+const overconfidence = Math.max(0, mean(s.conf) - s.confRight / s.conf.length);
+```
+
+### 2. A transparent, weighted priority score
+
+The score keeps its parts, so every recommendation can explain itself with real numbers.
+
+```js
+export const WEIGHTS = { gap: 0.4, errors: 0.2, relevance: 0.15, urgency: 0.15, overconfidence: 0.1 };
+
+export function priorities(stats, daysLeft) {
+  const U = clamp(1 - daysLeft / 180, 0, 1);
+  return TOPICS.map((t) => {
+    const s = stats[t.key];
+    const parts = { gap: 1 - s.retention, errors: s.errorRate, relevance: t.rel / 3,
+                    urgency: U, overconfidence: s.overconfidence };
+    const score = Object.entries(WEIGHTS).reduce((sum, [k, w]) => sum + w * parts[k], 0);
+    return { key: t.key, name: t.name, score, parts, stats: s };
+  }).sort((a, b) => b.score - a.score || a.key.localeCompare(b.key)); // deterministic ties
+}
+```
+
+Rendered for the user as, for example: *"Disclosure 112 (MPEP 2161–2174) is up today because your estimated mastery is 42% (from 12 answers), you've missed 2 questions more than once and you last practiced it 9 days ago."*
+
+### 3. Rotation without starving topics
+
+A topic that already received a main study slot in the planning window is discounted geometrically, which spreads coverage across all high-priority topics instead of repeating the top one.
+
+```js
+const order = ranked
+  .map((r) => ({ r, s: r.score * Math.pow(0.88, used[r.key] || 0) }))
+  .sort((a, b) => b.s - a.s || a.r.key.localeCompare(b.r.key))
+  .map((x) => x.r);
+```
+
+### 4. Feasibility with concrete alternatives
+
+```js
+const needed    = Math.round((1 - avgMastery) / (1 - 0.35) * HOURS_TO_READY * 0.85 + HOURS_TO_READY * 0.15);
+const available = /* minutes on the user's study days, minus unavailable dates */ mins / 60;
+return {
+  realistic: available / needed >= 0.8,
+  alternatives: realistic ? [] : [
+    { kind: 'more_hours', weeklyHours: Math.ceil(needed / weeksLeft) },
+    { kind: 'later_date', examDate: iso(addDays(today, Math.ceil(needed / weeklyHours) * 7)) },
+  ],
+};
+```
+
+### 5. Property-style tests for the scheduler
+
+A seeded random generator produces 50 profiles (random study days, 1–30 hours, up to 120 past answers, random exam dates). For every week of every plan, scheduled minutes must stay under the user's stated hours.
+
+```js
+test('never schedules more weekly minutes than stated, across 50 generated profiles', () => {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 50; i++) {
+    const days  = [0, 1, 2, 3, 4, 5, 6].filter(() => rnd() > 0.4); if (!days.length) days.push(3);
+    const hours = 1 + Math.floor(rnd() * 30);
+    const attempts = Array.from({ length: Math.floor(rnd() * 120) }, () =>
+      att(TOPICS[Math.floor(rnd() * TOPICS.length)].key, rnd() > 0.45, Math.floor(rnd() * 60)));
+    const plan = buildPlan({ profile: profile({ weekly_hours: hours, study_days: days, /* ... */ }),
+                             attempts, today: TODAY, horizon: 28 });
+    for (const [wk, m] of Object.entries(weekMinutes(plan)))
+      assert.ok(m <= hours * 60, `profile ${i} week ${wk}: ${m} > ${hours * 60}`);
+  }
+});
+```
+
+Other tests cover chosen days and blackout dates, unrealistic exam dates, missed work moving to a buffer day, weak and stale topics ranking first, exam-day cutoff, non-probabilistic readiness, legacy topic mapping and recency weighting.
+
+### 6. Database-enforced privacy
+
+Access rules live in Postgres, so a bug in application code still cannot expose another user's records.
+
+```sql
+alter table public.attempts enable row level security;
+create policy "attempts read own"   on public.attempts for select using (user_id = auth.uid());
+create policy "attempts insert own" on public.attempts for insert with check (user_id = auth.uid());
+create policy "study_profiles own"  on public.study_profiles
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+```
+
+### 7. A write endpoint, end to end
+
+Study-data routes use the signed-in user's own RLS-scoped session (never an elevated key), check the request origin, validate with a schema, and look up question metadata on the server.
+
+```js
+// lib/study.js
+export async function studyUser(req, { write = false } = {}) {
+  if (write && !sameOrigin(req)) return { error: fail('Forbidden', 403) };
+  const { supabase, user } = await getSession();
+  if (!user) return { error: fail('Please sign in', 401) };
+  return { supabase, user };                 // RLS-scoped client
+}
+
+// lib/validate.js
+export const attemptsSchema = z.object({
+  mode: z.enum(['diagnostic', 'practice', 'timed', 'review']),
+  items: z.array(z.object({
+    question_id: z.string().trim().min(1).max(40),
+    correct: z.boolean(),
+    seconds: z.number().int().min(0).max(7200).nullable().optional(),
+    confidence: z.number().int().min(1).max(3).nullable().optional(),
+  })).max(120),
+});
+
+// app/api/attempts/route.js
+export async function POST(req) {
+  const { supabase, user, error } = await studyUser(req, { write: true }); if (error) return error;
+  const parsed = attemptsSchema.safeParse(await readJson(req, 60000));
+  if (!parsed.success) return fail('Invalid attempts');
+  const ids = [...new Set(parsed.data.items.map((i) => i.question_id))];
+  const { data: qs } = await supabase.from('questions').select('id,topic,cite').in('id', ids);
+  // topic is derived from the question bank, not taken from the client
+  ...
+}
+```
+
+### 8. Secured scheduled import
+
+The daily job that publishes reviewed questions refuses any caller without the secret, only reads from an allow-listed source, and never downgrades a human-verified question.
+
+```js
+export async function GET(req) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) return fail('Unauthorized', 401);
+  const url = process.env.PUBLISH_CSV_URL;
+  if (!url || !/^https:\/\/docs\.google\.com\/spreadsheets\//.test(url)) return fail('Not configured', 500);
+  // ...parse rows; publish only Status "Ready to publish", critic score 95-100, no open issues
+  if (prev?.review_level === 'human') skipped.push({ id: q.id, reason: 'already human-verified' });
+}
+```
+
+### By the numbers
+
+| | |
+|---|---|
+| API routes | 19 |
+| Database tables with row-level security | 12 |
+| Exam topics modeled | 19 |
+| Scheduler unit tests | 11 (including a 50-profile property test) |
+| Question review rubric | 6 weighted criteria, 100 points, 95 to publish |
 
 ## Data model
 
