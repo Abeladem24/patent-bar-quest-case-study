@@ -1,0 +1,13 @@
+{
+  "name": "patent-bar-quest-engine",
+  "version": "1.0.0",
+  "description": "Adaptive study-plan engine behind patentbarquest.com: recency-weighted mastery, forgetting curve, weighted topic priority and a capacity-aware scheduler.",
+  "type": "module",
+  "main": "engine.mjs",
+  "scripts": {
+    "test": "node --test engine.test.mjs",
+    "demo": "node demo.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "private": true
+}
