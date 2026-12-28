@@ -117,6 +117,29 @@ flowchart TD
 - **Transparent labels.** Every question shows how it was reviewed: *Unverified*, *AI-reviewed* or *Human-verified*. Every edit is logged in a public correction history.
 - **Coverage target.** About 80 published questions per topic, roughly 1,500 total, then maintenance mode.
 
+## Design decisions and trade-offs
+
+**Privacy is enforced by the database, not the application.**
+Every user-owned table has row-level security keyed to the signed-in user, and study-data routes call the database with the user's own session rather than an admin key. *Trade-off:* policies have to be written and tested carefully, and some admin queries need a separate privileged path. *Why:* an application bug can't leak another user's progress, because the database refuses the rows.
+
+**A deterministic, explainable model instead of a black box.**
+The plan comes from hand-tuned weights and closed-form formulas rather than a trained model. *Trade-off:* the weights are informed estimates, not fitted to outcome data yet. *Why:* there is no outcome data at launch, every recommendation can be explained in one sentence, and the behavior is fully unit-testable. The weights are isolated in one constant so they can be refit once real pass/fail data exists.
+
+**No pass probability.**
+Readiness is shown as accuracy, coverage and hours. *Trade-off:* less satisfying than "you have an 82% chance." *Why:* any probability shown now would be invented, and a false sense of readiness is the most expensive mistake a test-prep product can make.
+
+**A hybrid frontend, kept on purpose for now.**
+The daily study loop is a lightweight standalone client; accounts, onboarding and admin are Next.js pages; a small bridge connects them. *Trade-off:* two frontend styles to maintain, which is technical debt. *Why:* the study client already worked and is fast offline; rewriting it would have delayed launch. Migrating it into React components is on the roadmap.
+
+**Managed services over self-hosting.**
+Hosting, database, auth and email are rented (Vercel, Supabase, Resend). *Trade-off:* vendor lock-in and dependence on their uptime. *Why:* security patches, backups, TLS and email reputation are handled by specialists, which is the right call for a small team.
+
+**Questions are labeled by how they were checked.**
+Unverified, AI-reviewed and human-verified are separate states in the schema, and the import job can never downgrade a human-verified question. *Trade-off:* a visible "AI-reviewed" label is less impressive than calling everything verified. *Why:* in legal education, a wrong answer presented as authoritative does real harm, and transparent labels keep trust when errors surface.
+
+**Server-side metadata, client-side scoring.**
+When an answer is saved, its topic is looked up from the question bank on the server, so a client can't mislabel its history. Correctness is checked in the browser for instant feedback. *Trade-off:* a user could falsify their own practice record. *Why:* that only affects their own plan, with no effect on anyone else, so the speed of instant feedback wins.
+
 ## Under the hood: selected code
 
 Short excerpts from the production codebase, lightly trimmed.
