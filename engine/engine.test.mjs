@@ -99,3 +99,10 @@ test('recent attempts outweigh old ones', () => {
   const recentBad = topicStats([...Array.from({ length: 8 }, () => att('term', true, 90)), ...Array.from({ length: 4 }, () => att('term', false, 1))], TODAY).term.mastery;
   assert.ok(old > recentBad);
 });
+
+test('review reasons read naturally for topics with no practice yet', () => {
+  const plan = buildPlan({ profile: profile(), today: TODAY, horizon: 14 });
+  const reasons = plan.days.flatMap((d) => d.tasks).filter((t) => t.type === 'review').map((t) => t.reason);
+  assert.ok(reasons.length > 0);
+  for (const r of reasons) assert.ok(!/practiced never/.test(r), r);
+});
